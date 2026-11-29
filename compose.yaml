@@ -1,0 +1,18 @@
+services:
+  local-rag:
+    build: .
+    image: local-rag-gpu:latest
+    container_name: local-rag-gpu
+    restart: unless-stopped
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    ports:
+      - "127.0.0.1:18764:8000"
+    volumes:
+      - ./data:/data
+    stop_grace_period: 20s
