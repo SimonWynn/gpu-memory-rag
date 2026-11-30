@@ -79,9 +79,12 @@ if __name__ == '__main__':
     cpu_model=AutoModelForCausalLM.from_pretrained(model_path,local_files_only=True).eval()
     torch.set_num_threads(1)
     index_lock=threading.Lock(); model_lock=threading.Lock()
+    auto_setting = os.getenv('GPU_AUTO_FILL', 'off').strip().lower()
+    if auto_setting not in ('on', 'off'):
+        raise ValueError('GPU_AUTO_FILL must be on or off')
     def run_memory():
         try:
-            memory.serve(0, 256, 'fill')
+            memory.serve(0, 256, 'fill', auto_setting == 'on')
         except BaseException as e:
             print(f'memory service failed: {e}',file=sys.stderr,flush=True)
         os._exit(1)

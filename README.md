@@ -4,14 +4,14 @@
 
 > **定位**：本项目用于验证服务接口、容器运行和显存管理，并非生产级问答系统。默认使用的 `sshleifer/tiny-gpt2` 是极小的测试模型，回答经常不准确或重复，不适合真实业务、中文问答或对回答质量有要求的场景。
 >
-> **默认行为**：服务启动后会尽可能占用当前可分配的 GPU 显存，并大约每 5 秒尝试补占新释放的显存。这可能导致同一 GPU 上其他进程的后续显存申请失败。请先确认 GPU 使用安排。
+> **默认行为**：服务启动后会尽可能占用当前可分配的 GPU 显存。可选的自动补占开启后，会大约每 5 秒尝试补占新释放的显存。这可能导致同一 GPU 上其他进程的后续显存申请失败。请先确认 GPU 使用安排。
 
 ## 功能概览
 
 - **文档导入与检索**：通过 HTTP API 导入文本，将其分段，并使用词项匹配检索相关片段。
 - **问答接口**：找到相关片段后，将片段和问题交给 tiny-GPT-2，在 CPU 上生成文本并返回检索来源。
 - **显存动态管理**：使用 CUDA Runtime 分块申请显存；支持查看、手动设置占用量及恢复自动补占。
-- **自动补占**：默认尽量占满可分配显存，之后约每 5 秒检查一次空闲显存。
+- **自动补占**：启动时先尽量占满一次；默认关闭后续补占，可随时启用或停用。开启后约每 5 秒检查一次空闲显存。
 - **状态日志**：每约 5 分钟写入一条真实的服务状态和已索引文档段数，单个日志约 64 KiB 后轮换。
 - **容器自启动**：使用 Docker 的 `unless-stopped` 重启策略；是否随开机启动还取决于 Docker daemon 是否启用。
 - **无定时问答**：服务不会周期性调用模型；只有收到 `/ask` 请求且检索到相关文档时才执行生成。
@@ -43,9 +43,10 @@ Docker 容器 / 单个 Python 服务进程
 ### GPU 显存管理
 
 - 服务使用 CUDA Runtime 的 `cudaMalloc` 和 `cudaFree`，默认最大按 **256 MiB** 分块；填充末尾使用更小的分块。
-- 启动先把一份模型权重加载至 GPU，然后创建显存管理线程，尽可能占用空闲显存。问答使用另一份 CPU 模型，不运行 GPU 推理。
+- 启动先把一份模型权重加载至 GPU，然后创建显存管理线程，尽可能占用一次空闲显存。问答使用另一份 CPU 模型，不运行 GPU 推理。
 - `set N` 将占位块目标设为 `N` MiB，**同时暂停自动补占**。此值不包含模型权重和 CUDA 上下文。
-- `fill` 立即尝试填充并恢复自动补占；自动模式下大约每 5 秒再次检查。
+- `auto on` 开启后续自动补占，大约每 5 秒检查；`auto off` 停止补占但不释放现有显存。
+- `fill` 立即尝试填充并开启自动补占。
 - `set 0` 只释放占位块并暂停自动补占；模型权重和 CUDA 上下文仍在，容器仍占用少量显存。
 - 停止容器后，进程退出，驱动回收其显存。显存分配失败时可能只达到部分目标，需查看命令结果中的 `reserved_mib` 和错误信息。
 
@@ -97,7 +98,7 @@ python3 download_model.py
 # 构建镜像。需要访问 Docker 基础镜像和 Python 包源。
 docker compose build
 
-# 启动。默认立即尽可能占用 GPU 空闲显存。
+# 启动。默认立即尽可能占用 GPU 空闲显存，但不会持续自动补占。
 docker compose up -d
 
 # 查看容器和服务状态
@@ -135,7 +136,7 @@ nvidia-smi
 
 也可在项目目录使用 `docker compose up -d`、`docker compose stop` 和 `docker compose ps`。`docker compose down` 会移除容器和项目网络；绑定挂载的 `data/` 目录仍在，但执行前请确认具体 Compose 配置。
 
-`restart: unless-stopped` 表示容器异常退出后 Docker 会尝试重启；Docker daemon 随系统启动时也会恢复之前未手动停止的容器。**手动停止后不会自动拉起**，需手动启动。服务重启后默认重新进入自动补占模式，手动设定的目标不会持久化。
+`restart: unless-stopped` 表示容器异常退出后 Docker 会尝试重启；Docker daemon 随系统启动时也会恢复之前未手动停止的容器。**手动停止后不会自动拉起**，需手动启动。服务重启后默认先占满一次，然后保持自动补占关闭；运行时开关和手动目标不会持久化。如需启动后自动补占，可在 Compose 的环境中设置 `GPU_AUTO_FILL=on`（例如 `GPU_AUTO_FILL=on docker compose up -d`，重建容器时生效）。
 
 停止时模型与占位显存都会释放。重新启动时模型和显存会重新申请，可能与其他进程竞争；重启也可能有短暂服务中断。
 
@@ -153,7 +154,13 @@ docker exec local-rag-gpu python3 /app/gpu-memory-service.py set 8192
 # 释放全部占位块，同时暂停自动补占
 docker exec local-rag-gpu python3 /app/gpu-memory-service.py set 0
 
-# 立即尝试占满空闲显存，并恢复自动补占
+# 开启自动补占（下一次周期检查时申请空闲显存）
+docker exec local-rag-gpu python3 /app/gpu-memory-service.py auto on
+
+# 关闭自动补占（保留当前占用）
+docker exec local-rag-gpu python3 /app/gpu-memory-service.py auto off
+
+# 立即尝试占满空闲显存，并开启自动补占
 docker exec local-rag-gpu python3 /app/gpu-memory-service.py fill
 ```
 
@@ -269,7 +276,7 @@ docker compose up -d
 | 启动后没有足够显存 | 其他进程可能已占用显存；模型加载失败会使容器退出或重启。先协调 GPU 使用，再启动服务。 |
 | `set` 未达到目标 | 查看返回错误和 `reserved_mib`；显存可用量、碎片和并发分配都可能影响结果。 |
 | `set 0` 后仍有显存使用 | GPU 模型权重及 CUDA 上下文仍在；需停止容器才能释放该进程全部显存。 |
-| 自动补占未恢复 | `set` 会关闭自动模式；执行 `fill`，再用 `status` 检查 `auto_fill`。 |
+| 自动补占未恢复 | `set` 会关闭自动模式；执行 `auto on` 等待下一次检查，或执行 `fill` 立即补占，再用 `status` 检查 `auto_fill`。 |
 | `/ask` 无回答 | 检查是否导入文档、`/search` 是否返回匹配；微型模型生成的文本也可能无意义。 |
 | 状态日志未更新 | 检查容器和日志线程错误、`data/` 挂载、文件权限及磁盘空间。 |
 

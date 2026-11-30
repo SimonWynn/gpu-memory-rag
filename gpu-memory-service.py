@@ -53,7 +53,7 @@ def request(command):
         with client.makefile() as stream:
             return json.loads(stream.readline())
 
-def serve(device, chunk, initial):
+def serve(device, chunk, initial, auto_start=True):
     SOCKET.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if SOCKET.exists():
         try:
@@ -63,7 +63,7 @@ def serve(device, chunk, initial):
         else:
             raise RuntimeError('service is already running')
     cuda = CUDA(device)
-    auto_fill = initial == 'fill'
+    auto_fill = initial == 'fill' and auto_start
     def fill():
         # Leave a small driver-dependent remainder when an allocation fails.
         free = cuda.status()['free_mib']
@@ -74,7 +74,7 @@ def serve(device, chunk, initial):
                 except RuntimeError:
                     break
                 free = cuda.status()['free_mib']
-    if auto_fill:
+    if initial == 'fill':
         fill()
     next_fill = time.monotonic() + 5
     running = True
@@ -114,6 +114,13 @@ def serve(device, chunk, initial):
                                 raise ValueError('size must be a nonnegative integer')
                             auto_fill = False
                             cuda.resize(target, chunk)
+                        elif action == 'auto':
+                            enabled = message.get('enabled')
+                            if type(enabled) is not bool:
+                                raise ValueError('enabled must be a boolean')
+                            auto_fill = enabled
+                            if enabled:
+                                next_fill = time.monotonic() + 5
                         elif action == 'fill':
                             auto_fill = True
                             fill()
@@ -141,8 +148,11 @@ def main():
     service.add_argument('--device', type=int, default=0)
     service.add_argument('--chunk-mib', type=int, default=256)
     service.add_argument('--initial', choices=('fill', 'empty'), default='fill')
+    service.add_argument('--auto', choices=('on', 'off'), default='on')
     setting = sub.add_parser('set')
     setting.add_argument('mib', type=int)
+    auto = sub.add_parser('auto')
+    auto.add_argument('mode', choices=('on', 'off'))
     sub.add_parser('status')
     sub.add_parser('fill')
     sub.add_parser('stop')
@@ -151,11 +161,13 @@ def main():
         if args.action == 'serve':
             if args.chunk_mib <= 0:
                 parser.error('--chunk-mib must be positive')
-            serve(args.device, args.chunk_mib, args.initial)
+            serve(args.device, args.chunk_mib, args.initial, args.auto == 'on')
         else:
             command = {'action': args.action}
             if args.action == 'set':
                 command['mib'] = args.mib
+            elif args.action == 'auto':
+                command['enabled'] = args.mode == 'on'
             result = request(command)
             print(json.dumps(result, ensure_ascii=False))
             if not result['ok']:

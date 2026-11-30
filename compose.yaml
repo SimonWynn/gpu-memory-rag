@@ -4,6 +4,8 @@ services:
     image: local-rag-gpu:latest
     container_name: local-rag-gpu
     restart: unless-stopped
+    environment:
+      GPU_AUTO_FILL: "${GPU_AUTO_FILL:-off}"
     deploy:
       resources:
         reservations:
