@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 MIB = 1024 * 1024
+FREE_HEADROOM_MIB = 1024
 SOCKET = Path(os.environ.get('XDG_RUNTIME_DIR', f'/tmp/gpu-memory-service-{os.getuid()}')) / 'gpu-memory-service.sock'
 
 class CUDA:
@@ -65,10 +66,10 @@ def serve(device, chunk, initial, auto_start=True):
     cuda = CUDA(device)
     auto_fill = initial == 'fill' and auto_start
     def fill():
-        # Leave a small driver-dependent remainder when an allocation fails.
+        # Reserve free memory for other GPU processes; reported free is a snapshot.
         free = cuda.status()['free_mib']
         for size in (chunk, 16, 1):
-            while free >= size:
+            while free - FREE_HEADROOM_MIB >= size:
                 try:
                     cuda.resize(sum(n for _, n in cuda.blocks) + size, chunk)
                 except RuntimeError:
